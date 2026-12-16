@@ -2,8 +2,9 @@
 /**
  * Plugin Name: Elementor Role-Based Access (Editors & Authors)
  * Description: Gives Editors full access to Elementor settings/tools/submissions and restricts Authors to Elementor Form Submissions only.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Avinash P
+ * Update URI: https://github.com/avinashpudota/elementor-submissions-access
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -246,3 +247,10 @@ class Elementor_Role_Based_Access {
 }
 
 new Elementor_Role_Based_Access();
+
+require_once __DIR__ . '/includes/class-github-updater.php';
+new Elementor_Role_Access_GitHub_Updater(
+	__FILE__,
+	'avinashpudota/elementor-submissions-access',
+	'main'
+);
