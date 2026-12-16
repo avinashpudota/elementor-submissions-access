@@ -1,3 +1,3 @@
-# Elementor Submissions Access for Editors & Authors
+# Elementor Role-Based Access (Editors & Authors)
 
-WordPress plugin that grants `Editor` and `Author` roles access to Elementor Form Submissions (`admin.php?page=e-form-submissions` and its REST API endpoints) without granting full `manage_options` capability.
+WordPress plugin that gives `Editor` roles full access to Elementor settings, tools, templates/CPTs, and Form Submissions, while restricting `Author` roles to Elementor Form Submissions only.
