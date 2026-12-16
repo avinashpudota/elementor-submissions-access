@@ -1,8 +1,8 @@
 <?php
 /**
- * Plugin Name: Elementor Role-Based Access (Editors & Authors)
- * Description: Gives Editors full access to Elementor settings, Theme Builder, and HTML widget; restricts Authors to Elementor Form Submissions only.
- * Version: 1.3.0
+ * Plugin Name: Elementor Role-Based Access (Grant-Then-Restrict MU-Plugin)
+ * Description: Gives Editors full Elementor + Theme Builder + HTML widget access while locking core WP Settings/Plugins/Users/Themes. Restricts Authors to Elementor Form Submissions only.
+ * Version: 2.0.0
  * Author: Avinash P
  * Update URI: https://github.com/avinashpudota/elementor-submissions-access
  */
@@ -11,79 +11,91 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class Elementor_Role_Based_Access {
+class Elementor_Role_Access_MU {
 
 	/**
-	 * Set to true if Authors should also be allowed to delete form submissions.
+	 * Set to true to allow Editors to access Appearance -> Menus (nav-menus.php).
+	 */
+	private const ALLOW_EDITOR_MENUS = true;
+
+	/**
+	 * Set to true to allow Authors to delete form submissions.
 	 */
 	private const ALLOW_AUTHOR_DELETE = false;
 
 	/**
-	 * Elementor custom post types that Editors should be able to manage.
+	 * Core wp-admin files blocked for Editors even while manage_options is active.
 	 */
-	private const ELEMENTOR_POST_TYPES = array(
-		'elementor_library',
-		'elementor_font',
-		'elementor_icons',
-		'elementor_snippet',
-		'e-landing-page',
-		'e-floating-buttons',
+	private const BLOCKED_EDITOR_PAGES = array(
+		'options-general.php',
+		'options-writing.php',
+		'options-reading.php',
+		'options-discussion.php',
+		'options-media.php',
+		'options-permalink.php',
+		'options-privacy.php',
+		'plugins.php',
+		'plugin-install.php',
+		'plugin-editor.php',
+		'update-core.php',
+		'update.php',
+		'themes.php',
+		'theme-install.php',
+		'theme-editor.php',
+		'customize.php',
+		'widgets.php',
+		'site-editor.php',
+		'users.php',
+		'user-new.php',
+		'user-edit.php',
+		'tools.php',
+		'import.php',
+		'export.php',
+		'site-health.php',
+		'export-personal-data.php',
+		'erase-personal-data.php',
 	);
 
 	/**
-	 * Capabilities temporarily granted to Editors strictly inside Elementor contexts.
+	 * Admin ?page= slug prefixes blocked for Editors (activity logs, security, backups, user/role tools).
 	 */
-	private const EDITOR_SCOPED_CAPS = array(
-		'manage_options',
-		'edit_theme_options',
-		'unfiltered_html',
+	private const BLOCKED_EDITOR_SLUG_PREFIXES = array(
+		'wsal-',
+		'simple_history',
+		'activity_log',
+		'wordfence',
+		'itsec',
+		'updraftplus',
+		'users-user-role-editor',
+		'menu_editor',
 	);
 
 	public function __construct() {
-		add_action( 'admin_menu', array( $this, 'configure_elementor_menus' ), 999 );
-		add_filter( 'user_has_cap', array( $this, 'grant_scoped_elementor_caps' ), 10, 4 );
+		add_filter( 'user_has_cap', array( $this, 'filter_capabilities' ), 10, 4 );
+		add_action( 'admin_menu', array( $this, 'adjust_admin_menus' ), 9999 );
+		add_action( 'admin_init', array( $this, 'block_restricted_editor_screens' ), 1 );
+		add_filter( 'rest_pre_dispatch', array( $this, 'block_restricted_editor_rest' ), 10, 3 );
 
-		// Automatically enable Elementor's HTML widget permission for Editors.
+		// Enable Elementor HTML widget for Editors automatically.
 		add_filter( 'default_option_elementor_role-manager_html-widget', array( $this, 'enable_editor_html_widget' ) );
 		add_filter( 'option_elementor_role-manager_html-widget', array( $this, 'enable_editor_html_widget' ) );
 	}
 
 	/**
-	 * Ensure 'editor' is always included in Elementor's HTML widget allowed roles option.
-	 *
-	 * @param mixed $roles Existing option value from wp_options.
-	 * @return array
+	 * Identify role tier. Never alters true Administrators.
 	 */
-	public function enable_editor_html_widget( $roles ): array {
-		if ( ! is_array( $roles ) ) {
-			$roles = array();
-		}
-
-		if ( ! in_array( 'editor', $roles, true ) ) {
-			$roles[] = 'editor';
-		}
-
-		return $roles;
-	}
-
-	/**
-	 * Identify the user's access tier.
-	 */
-	private function get_user_tier( WP_User $user ): string {
+	private function get_tier( WP_User $user ): string {
 		if ( ! $user->exists() || empty( $user->roles ) ) {
 			return 'none';
 		}
 
 		$roles = (array) $user->roles;
-
 		if ( in_array( 'administrator', $roles, true ) ) {
 			return 'admin';
 		}
-
 		if ( in_array( 'editor', $roles, true ) ) {
 			return 'editor';
 		}
-
 		if ( in_array( 'author', $roles, true ) ) {
 			return 'author';
 		}
@@ -92,98 +104,21 @@ class Elementor_Role_Based_Access {
 	}
 
 	/**
-	 * Adjust wp-admin sidebar visibility for Elementor menus by role.
+	 * Grant Elementor-required capabilities natively to Editors, and scoped
+	 * Submissions capability to Authors.
 	 */
-	public function configure_elementor_menus(): void {
-		$tier = $this->get_user_tier( wp_get_current_user() );
-
-		if ( 'editor' !== $tier && 'author' !== $tier ) {
-			return;
-		}
-
-		global $menu, $submenu;
+	public function filter_capabilities( array $allcaps, array $caps, array $args, WP_User $user ): array {
+		$tier = $this->get_tier( $user );
 
 		if ( 'editor' === $tier ) {
-			$restricted_caps = array( 'manage_options', 'edit_theme_options' );
-
-			// Expose top-level Elementor menu and any Elementor CPT menus.
-			if ( is_array( $menu ) ) {
-				foreach ( $menu as $key => $item ) {
-					if ( ! isset( $item[1], $item[2] ) || ! in_array( $item[1], $restricted_caps, true ) ) {
-						continue;
-					}
-
-					if ( 'elementor' === $item[2] || $this->is_elementor_cpt_slug( $item[2] ) ) {
-						$menu[ $key ][1] = 'edit_others_posts';
-					}
-				}
-			}
-
-			// Expose all submenus under Elementor (Settings, Tools, Role Manager, Submissions, Custom Code, etc.).
-			if ( isset( $submenu['elementor'] ) && is_array( $submenu['elementor'] ) ) {
-				foreach ( $submenu['elementor'] as $key => $sub_item ) {
-					if ( isset( $sub_item[1] ) && in_array( $sub_item[1], $restricted_caps, true ) ) {
-						$submenu['elementor'][ $key ][1] = 'edit_others_posts';
-					}
-				}
-			}
-
-			// Expose any restricted submenus under Templates (Theme Builder, Kit Library, etc.).
-			$templates_parent = 'edit.php?post_type=elementor_library';
-			if ( isset( $submenu[ $templates_parent ] ) && is_array( $submenu[ $templates_parent ] ) ) {
-				foreach ( $submenu[ $templates_parent ] as $key => $sub_item ) {
-					if ( isset( $sub_item[1] ) && in_array( $sub_item[1], $restricted_caps, true ) ) {
-						$submenu[ $templates_parent ][ $key ][1] = 'edit_others_posts';
-					}
-				}
-			}
-
-			return;
-		}
-
-		// Author tier: expose top-level Elementor menu + Submissions submenu ONLY.
-		if ( is_array( $menu ) ) {
-			foreach ( $menu as $key => $item ) {
-				if ( isset( $item[2] ) && 'elementor' === $item[2] ) {
-					$menu[ $key ][1] = 'edit_posts';
-					break;
-				}
-			}
-		}
-
-		if ( isset( $submenu['elementor'] ) && is_array( $submenu['elementor'] ) ) {
-			foreach ( $submenu['elementor'] as $key => $sub_item ) {
-				if ( isset( $sub_item[2] ) && 'e-form-submissions' === $sub_item[2] ) {
-					$submenu['elementor'][ $key ][1] = 'edit_posts';
-					break;
-				}
-			}
-		}
-	}
-
-	/**
-	 * Satisfy Elementor's capability checks strictly within allowed contexts.
-	 */
-	public function grant_scoped_elementor_caps( array $allcaps, array $caps, array $args, WP_User $user ): array {
-		$tier = $this->get_user_tier( $user );
-
-		if ( 'editor' === $tier ) {
-			$needed = array_intersect( $caps, self::EDITOR_SCOPED_CAPS );
-			if ( empty( $needed ) ) {
-				return $allcaps;
-			}
-
-			if ( $this->is_editor_elementor_context() ) {
-				foreach ( $needed as $cap ) {
-					$allcaps[ $cap ] = true;
-				}
-			}
-
+			$allcaps['manage_options']     = true;
+			$allcaps['edit_theme_options'] = true;
+			$allcaps['unfiltered_html']    = true;
 			return $allcaps;
 		}
 
 		if ( 'author' === $tier && in_array( 'manage_options', $caps, true ) && empty( $allcaps['manage_options'] ) ) {
-			if ( $this->is_author_submissions_context() ) {
+			if ( $this->is_author_submissions_request() ) {
 				$allcaps['manage_options'] = true;
 			}
 		}
@@ -192,77 +127,167 @@ class Elementor_Role_Based_Access {
 	}
 
 	/**
-	 * Check whether the current request belongs to Elementor settings, Theme Builder, editor, CPTs, AJAX, or REST API.
+	 * Ensure 'editor' is always enabled in Elementor's HTML widget option.
+	 *
+	 * @param mixed $roles Existing option value.
+	 * @return array
 	 */
-	private function is_editor_elementor_context(): bool {
-		// 1. Elementor, Elementor Pro, and Elementor CPT REST API endpoints.
-		if ( defined( 'REST_REQUEST' ) && REST_REQUEST ) {
-			$target = $this->get_request_target();
-			if ( preg_match( '#/elementor(?:-pro)?/v1/#', $target ) ) {
-				return true;
-			}
-			foreach ( self::ELEMENTOR_POST_TYPES as $cpt ) {
-				if ( false !== strpos( $target, '/wp/v2/' . $cpt ) ) {
-					return true;
-				}
-			}
-			return false;
+	public function enable_editor_html_widget( $roles ): array {
+		if ( ! is_array( $roles ) ) {
+			$roles = array();
 		}
-
-		// 2. Elementor AJAX actions (Theme Builder, Conditions, Regenerate CSS, Sync Library, etc.).
-		if ( wp_doing_ajax() ) {
-			$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
-			return ( '' !== $action && 0 === strpos( $action, 'elementor' ) );
+		if ( ! in_array( 'editor', $roles, true ) ) {
+			$roles[] = 'editor';
 		}
-
-		if ( ! is_admin() ) {
-			return false;
-		}
-
-		// 3. Saving Elementor Settings via wp-admin/options.php.
-		$pagenow = isset( $GLOBALS['pagenow'] ) ? (string) $GLOBALS['pagenow'] : '';
-		if ( 'options.php' === $pagenow ) {
-			$option_page = isset( $_POST['option_page'] ) ? sanitize_key( wp_unslash( $_POST['option_page'] ) ) : '';
-			return ( '' !== $option_page && 0 === strpos( $option_page, 'elementor' ) );
-		}
-
-		// 4. Elementor admin pages (Settings, Theme Builder / elementor-app, Tools, Role Manager, Submissions).
-		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
-		if ( '' !== $page && ( 0 === strpos( $page, 'elementor' ) || 'e-form-submissions' === $page ) ) {
-			return true;
-		}
-
-		// 5. Active Elementor live editor session (post.php?post=123&action=elementor).
-		$action = isset( $_GET['action'] ) ? sanitize_key( wp_unslash( $_GET['action'] ) ) : '';
-		if ( 'elementor' === $action ) {
-			return true;
-		}
-
-		// 6. Elementor custom post type screens (Templates, Custom Fonts/Icons/Code, Landing Pages, Floating Elements).
-		$post_type = isset( $_GET['post_type'] ) ? sanitize_key( wp_unslash( $_GET['post_type'] ) ) : '';
-		if ( in_array( $post_type, self::ELEMENTOR_POST_TYPES, true ) ) {
-			return true;
-		}
-
-		$posted_type = isset( $_POST['post_type'] ) ? sanitize_key( wp_unslash( $_POST['post_type'] ) ) : '';
-		if ( in_array( $posted_type, self::ELEMENTOR_POST_TYPES, true ) ) {
-			return true;
-		}
-
-		if ( isset( $_GET['post'] ) ) {
-			$edit_post_type = get_post_type( absint( $_GET['post'] ) );
-			if ( $edit_post_type && in_array( $edit_post_type, self::ELEMENTOR_POST_TYPES, true ) ) {
-				return true;
-			}
-		}
-
-		return false;
+		return $roles;
 	}
 
 	/**
-	 * Check whether the current request is strictly the Elementor Submissions screen or its REST endpoints.
+	 * Clean up sidebar menus, add WordPress 7.2 fallback registration for elementor-app,
+	 * and expose Submissions link for Authors.
 	 */
-	private function is_author_submissions_context(): bool {
+	public function adjust_admin_menus(): void {
+		$tier = $this->get_tier( wp_get_current_user() );
+
+		// WordPress 7.2 wp_admin_page_exists() fallback for admin.php?page=elementor-app.
+		if ( 'admin' === $tier || 'editor' === $tier ) {
+			global $_registered_pages, $_parent_pages;
+			if (
+				empty( $_registered_pages['admin_page_elementor-app'] ) &&
+				empty( $_parent_pages['elementor-app'] )
+			) {
+				add_submenu_page(
+					'',
+					'Elementor App',
+					'Elementor App',
+					'edit_others_posts',
+					'elementor-app',
+					'__return_empty_string'
+				);
+			}
+		}
+
+		if ( 'editor' === $tier ) {
+			remove_menu_page( 'options-general.php' );
+			remove_menu_page( 'plugins.php' );
+			remove_menu_page( 'users.php' );
+			remove_menu_page( 'tools.php' );
+
+			if ( self::ALLOW_EDITOR_MENUS ) {
+				remove_submenu_page( 'themes.php', 'themes.php' );
+				remove_submenu_page( 'themes.php', 'theme-editor.php' );
+				remove_submenu_page( 'themes.php', 'site-editor.php' );
+				remove_submenu_page( 'themes.php', 'widgets.php' );
+				global $submenu;
+				if ( isset( $submenu['themes.php'] ) && is_array( $submenu['themes.php'] ) ) {
+					foreach ( $submenu['themes.php'] as $key => $item ) {
+						if ( isset( $item[2] ) && 'nav-menus.php' !== $item[2] ) {
+							unset( $submenu['themes.php'][ $key ] );
+						}
+					}
+				}
+			} else {
+				remove_menu_page( 'themes.php' );
+			}
+
+			// Hide security & activity-log top-level menus from Editors.
+			global $menu;
+			if ( is_array( $menu ) ) {
+				foreach ( $menu as $item ) {
+					if ( ! isset( $item[2] ) ) {
+						continue;
+					}
+					foreach ( self::BLOCKED_EDITOR_SLUG_PREFIXES as $prefix ) {
+						if ( 0 === strpos( $item[2], $prefix ) ) {
+							remove_menu_page( $item[2] );
+						}
+					}
+				}
+			}
+
+			return;
+		}
+
+		if ( 'author' === $tier ) {
+			// Give Authors a clean sidebar entry pointing to admin.php?page=e-form-submissions.
+			$current_page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+			if ( 'e-form-submissions' !== $current_page ) {
+				add_menu_page(
+					'Submissions',
+					'Submissions',
+					'edit_posts',
+					'e-form-submissions',
+					'__return_empty_string',
+					'dashicons-feedback',
+					58
+				);
+			}
+		}
+	}
+
+	/**
+	 * Block direct URL access to restricted wp-admin screens and non-Elementor options.php saves for Editors.
+	 */
+	public function block_restricted_editor_screens(): void {
+		if ( wp_doing_ajax() || 'editor' !== $this->get_tier( wp_get_current_user() ) ) {
+			return;
+		}
+
+		$pagenow = isset( $GLOBALS['pagenow'] ) ? (string) $GLOBALS['pagenow'] : '';
+
+		// Allow saving Elementor settings via options.php; block all other WordPress options.
+		if ( 'options.php' === $pagenow ) {
+			$option_page = isset( $_POST['option_page'] ) ? sanitize_key( wp_unslash( $_POST['option_page'] ) ) : '';
+			if ( '' === $option_page || 0 !== strpos( $option_page, 'elementor' ) ) {
+				$this->deny_access();
+			}
+			return;
+		}
+
+		if ( ! self::ALLOW_EDITOR_MENUS && 'nav-menus.php' === $pagenow ) {
+			$this->deny_access();
+		}
+
+		if ( in_array( $pagenow, self::BLOCKED_EDITOR_PAGES, true ) ) {
+			$this->deny_access();
+		}
+
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		if ( '' !== $page ) {
+			foreach ( self::BLOCKED_EDITOR_SLUG_PREFIXES as $prefix ) {
+				if ( 0 === strpos( $page, $prefix ) ) {
+					$this->deny_access();
+				}
+			}
+		}
+	}
+
+	/**
+	 * Block Editors from modifying core WP settings, plugins, themes, or users via REST API.
+	 */
+	public function block_restricted_editor_rest( $result, WP_REST_Server $server, WP_REST_Request $request ) {
+		if ( 'editor' !== $this->get_tier( wp_get_current_user() ) ) {
+			return $result;
+		}
+
+		$route  = $request->get_route();
+		$method = $request->get_method();
+
+		if ( preg_match( '#^/wp/v2/(settings|plugins|themes)(/|$)#', $route ) ) {
+			return new WP_Error( 'rest_forbidden', 'You are not allowed to access this endpoint.', array( 'status' => 403 ) );
+		}
+
+		if ( 'GET' !== $method && preg_match( '#^/wp/v2/users(/|$)#', $route ) ) {
+			return new WP_Error( 'rest_forbidden', 'You are not allowed to modify users.', array( 'status' => 403 ) );
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Check whether the current request is an Author accessing Elementor Submissions.
+	 */
+	private function is_author_submissions_request(): bool {
 		if ( defined( 'REST_REQUEST' ) && REST_REQUEST ) {
 			$method = isset( $_SERVER['REQUEST_METHOD'] )
 				? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) )
@@ -272,7 +297,10 @@ class Elementor_Role_Based_Access {
 				return false;
 			}
 
-			return (bool) preg_match( '#/elementor(?:-pro)?/v1/forms(?:/|$)#', $this->get_request_target() );
+			$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+			$rest_route  = isset( $_GET['rest_route'] ) ? sanitize_text_field( wp_unslash( $_GET['rest_route'] ) ) : '';
+
+			return (bool) preg_match( '#/elementor(?:-pro)?/v\d+/forms(?:/|$)#', $request_uri . ' ' . $rest_route );
 		}
 
 		if ( ! is_admin() || wp_doing_ajax() ) {
@@ -283,29 +311,16 @@ class Elementor_Role_Based_Access {
 		return 'e-form-submissions' === $page;
 	}
 
-	/**
-	 * Build a normalized string containing REQUEST_URI and rest_route for REST matching.
-	 */
-	private function get_request_target(): string {
-		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
-		$rest_route  = isset( $_GET['rest_route'] ) ? sanitize_text_field( wp_unslash( $_GET['rest_route'] ) ) : '';
-		return $request_uri . ' ' . $rest_route;
-	}
-
-	/**
-	 * Check if a top-level menu slug corresponds to an Elementor CPT list screen.
-	 */
-	private function is_elementor_cpt_slug( string $slug ): bool {
-		foreach ( self::ELEMENTOR_POST_TYPES as $cpt ) {
-			if ( 'edit.php?post_type=' . $cpt === $slug ) {
-				return true;
-			}
-		}
-		return false;
+	private function deny_access(): void {
+		wp_die(
+			esc_html__( 'Sorry, you are not allowed to access this page.', 'default' ),
+			'',
+			array( 'response' => 403 )
+		);
 	}
 }
 
-new Elementor_Role_Based_Access();
+new Elementor_Role_Access_MU();
 
 require_once __DIR__ . '/includes/class-github-updater.php';
 new Elementor_Role_Access_GitHub_Updater(

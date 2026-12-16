@@ -1,6 +1,6 @@
-# Elementor Role-Based Access (Editors & Authors)
+# Elementor Role-Based Access (Grant-Then-Restrict)
 
-WordPress plugin that gives `Editor` roles full access to Elementor settings, tools, templates/CPTs, and Form Submissions, while restricting `Author` roles to Elementor Form Submissions only.
+WordPress plugin that gives `Editor` roles full access to Elementor, Theme Builder, HTML widget, and Appearance → Menus while locking core WordPress Settings, Plugins, Users, Tools, Themes, and security/activity-log pages—and restricts `Author` roles to Elementor Form Submissions only.
 
 ## Automatic WordPress Updates via GitHub
 
